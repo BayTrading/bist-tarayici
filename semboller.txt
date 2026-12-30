@@ -1,0 +1,4 @@
+# Yalnızca yedek liste: TradingView'den tam liste alınamazsa kullanılır. Kod ekleyebilirsiniz.
+AKBNK ARCLK ASELS BIMAS EKGYO ENKAI EREGL FROTO GARAN GUBRF
+HEKTS ISCTR KCHOL KRDMD PETKM PGSUS SAHOL SASA SISE TCELL
+THYAO TOASO TUPRS TTKOM YKBNK

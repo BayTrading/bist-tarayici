@@ -1,0 +1,250 @@
+<!doctype html>
+<html lang="tr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1">
+<title>BIST Momentum Tarayıcı</title>
+<script src="https://cdn.jsdelivr.net/npm/lightweight-charts@4.2.3/dist/lightweight-charts.standalone.production.js"></script>
+<style>
+:root{--zemin:#0f141b;--kart:#171e28;--cizgi:#283241;--yazi:#e6ebf2;--soluk:#8b98a9;--vurgu:#4c9aff;--art:#2fbf71;--eksi:#ef5b5b;--uyari:#e8b339}
+*{box-sizing:border-box}body{margin:0;background:var(--zemin);color:var(--yazi);font:14px/1.45 system-ui,sans-serif}
+header,main{max-width:1280px;margin:auto;padding:12px 16px}h1{font-size:20px;margin:0}small,.soluk{color:var(--soluk)}
+#bant{display:none;background:#4a3a0c;color:#ffe29a;padding:8px 12px;border-radius:6px;margin-top:8px}
+nav{display:flex;gap:6px;flex-wrap:wrap;margin-bottom:10px}
+button{background:var(--kart);color:var(--yazi);border:1px solid var(--cizgi);border-radius:6px;padding:7px 12px;cursor:pointer}
+button.secili{background:var(--vurgu);border-color:var(--vurgu);color:#06101f;font-weight:600}
+input{background:var(--zemin);color:var(--yazi);border:1px solid var(--cizgi);border-radius:5px;padding:6px;width:100%}
+details,.kart{background:var(--kart);border:1px solid var(--cizgi);border-radius:8px;padding:10px 12px;margin-bottom:10px}
+.ayar{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px;margin-top:8px}
+label{font-size:12px;color:var(--soluk)}
+.tablo{overflow:auto;max-height:420px;border:1px solid var(--cizgi);border-radius:8px;margin-bottom:10px}
+table{border-collapse:collapse;width:100%;white-space:nowrap}th,td{padding:6px 10px;text-align:right;border-bottom:1px solid var(--cizgi)}
+th{position:sticky;top:0;background:var(--kart);cursor:pointer;color:var(--soluk);font-weight:500}
+td:first-child,th:first-child{text-align:left}tbody tr{cursor:pointer}tbody tr:hover,tr.acik{background:#223047}
+.art{color:var(--art)}.eksi{color:var(--eksi)}.uyari{color:var(--uyari)}
+#grafik{height:420px}.ust{display:flex;justify-content:space-between;flex-wrap:wrap;gap:8px;margin-bottom:6px}
+a{color:var(--vurgu)}
+</style>
+</head>
+<body>
+<header>
+  <h1>BIST Momentum Tarayıcı</h1>
+  <small id="bilgi">Veri yükleniyor…</small>
+  <div id="bant"></div>
+</header>
+<main>
+  <nav id="sekmeler"></nav>
+  <details><summary>Tarama ayarları</summary>
+    <div class="ayar" id="ayarlar"></div>
+    <p><label><input type="checkbox" id="suphe" style="width:auto"> Verisi şüpheli hisseleri de göster</label>
+    &nbsp; <button id="sifirla">Varsayılana dön</button></p>
+  </details>
+  <p class="soluk" id="aciklama"></p>
+  <div id="liste"></div>
+  <div class="kart" id="detay" hidden>
+    <div class="ust"><strong id="baslik"></strong><span id="linkler"></span></div>
+    <div id="grafik"></div>
+    <small><span style="color:#4c9aff">SMA10</span> · <span style="color:#e8b339">SMA20</span> · <span style="color:#c678dd">SMA50</span></small>
+    <p id="ozet"></p>
+    <div class="ayar">
+      <label>Sermaye (TL)<input id="ser" type="number"></label>
+      <label>İşlem başı risk (%)<input id="rsk" type="number" step="0.05"></label>
+      <label>Giriş fiyatı<input id="gir" type="number" step="0.01"></label>
+      <label>Stop<input id="stp" type="number" step="0.01"></label>
+    </div>
+    <p id="poz"></p>
+  </div>
+</main>
+<script src="mantik.js"></script>
+<script>
+const $ = id => document.getElementById(id);
+const sakla = {
+  oku(k, v) { try { return JSON.parse(localStorage.getItem(k)) ?? v; } catch { return v; } },
+  yaz(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} },
+};
+const kacis = s => String(s).replace(/[&<>"']/g, c => `&#${c.charCodeAt(0)};`);
+const sayi = (x, h = 2) => Number.isFinite(x) ? x.toLocaleString('tr-TR', {minimumFractionDigits: h, maximumFractionDigits: h}) : '–';
+const yuzde = x => Number.isFinite(x) ? `<span class="${x >= 0 ? 'art' : 'eksi'}">${sayi(x, 1)}%</span>` : '–';
+const stopYazi = o => o.risk == null ? '–' : `<span class="${o.stopUygun ? 'art' : 'eksi'}">${sayi(o.risk, 1)}% ${o.stopUygun ? '✓' : '✗ uzak'}</span>`;
+
+let ham, sonuc, sekme = 'kirilim', secili, siralama, grafik;
+let ayar = {...VARSAYILAN, ...sakla.oku('ayar', {})};
+
+const AYAR_ADI = {minCiro:'Min. ort. ciro (milyon TL)', minAdr:'Min. ADR %', dilim:'Momentum: en güçlü %', minYukselis:'Min. ön yükseliş %',
+  minTaban:'Min. taban (gün)', maxTaban:'Maks. taban (gün)', maxDerinlik:'Maks. taban derinliği %', yakinlik:'"Hazır" uzaklığı %',
+  minBosluk:'EP min. boşluk %', epHacim:'EP min. hacim katı', parabolik:'Parabolik: 10 günde %'};
+
+const ortak = [
+  ['Hisse', m => m.k, m => `<b>${kacis(m.k)}</b>${m.suphe ? ' <span class="uyari" title="Veri şüpheli">⚠</span>' : ''}`],
+  ['Fiyat', m => m.fiyat, m => sayi(m.fiyat)], ['Gün', m => m.degisim, m => yuzde(m.degisim)],
+];
+const son = [['ADR', m => m.adr, m => sayi(m.adr, 1) + '%'], ['Ciro (mn)', m => m.ciro, m => sayi(m.ciro, 0)],
+  ['Sektör', m => m.sektor, m => kacis(m.sektor)]];
+
+const SEKMELER = {
+  kirilim: {ad:'Kırılım', sec: m => m.kirilim,
+    not:'Güçlü yükseliş + daralan taban. KIRILIM: bugün tepenin üstünde. HAZIR: tepeye yakın, alarm kurun. Stop, ADR\'den uzaksa işlemi pas geçin.',
+    sira: m => ({KIRILIM:0, HAZIR:1, TABANDA:2})[m.kirilim.durum] * 1000 + m.enIyiDilim,
+    sutun: [['Durum', m => m.kirilim.durum, m => `<span class="${m.kirilim.durum === 'KIRILIM' ? 'art' : m.kirilim.durum === 'HAZIR' ? 'uyari' : 'soluk'}">${m.kirilim.durum}</span>`],
+      ['Pivot', m => m.kirilim.pivot, m => sayi(m.kirilim.pivot)], ['Uzaklık', m => m.kirilim.uzaklik, m => sayi(m.kirilim.uzaklik, 1) + '%'],
+      ['Ön yükseliş', m => m.kirilim.yukselis, m => yuzde(m.kirilim.yukselis)], ['Taban', m => m.kirilim.sure, m => m.kirilim.sure + ' gün'],
+      ['Hacim katı', m => m.hacimKati, m => sayi(m.hacimKati, 1) + 'x'], ['Stop mesafesi', m => m.kirilim.risk ?? 999, m => stopYazi(m.kirilim)]]},
+  lider: {ad:'Momentum liderleri', sec: m => m.lider,
+    not:'Son 1, 3 veya 6 ayda en güçlü dilimde olanlar. "İlk %" küçüldükçe hisse güçlenir.', sira: m => m.enIyiDilim,
+    sutun: [['1 ay', m => m.a1, m => yuzde(m.a1)], ['3 ay', m => m.a3, m => yuzde(m.a3)], ['6 ay', m => m.a6, m => yuzde(m.a6)],
+      ['İlk %', m => m.enIyiDilim, m => m.enIyiDilim]]},
+  ep: {ad:'Episodic Pivot', sec: m => m.ep,
+    not:'Son 5 günde boşlukla açılış, yüksek hacim ve güçlü kapanış. Haberi (bilanço, anlaşma vb.) KAP\'tan mutlaka doğrulayın.', sira: m => m.ep.gunOnce * 1000 - m.ep.kat,
+    sutun: [['Tarih', m => m.ep.tarih, m => m.ep.tarih], ['Boşluk', m => m.ep.bosluk, m => yuzde(m.ep.bosluk)],
+      ['Hacim katı', m => m.ep.kat, m => sayi(m.ep.kat, 1) + 'x'], ['Stop mesafesi', m => m.ep.risk, m => stopYazi(m.ep)]]},
+  parabol: {ad:'Parabolik uyarı', sec: m => m.parabol,
+    not:'Aşırı uzamış hisseler. BIST\'te açığa satış yalnızca BIST 50 paylarında mümkün (ayrıca tedbirli paylarda yasak); listeyi "kovalamayın / kâr alın" uyarısı olarak okuyun. En riskli stratejidir.', sira: m => -m.parabol.y10,
+    sutun: [['10 günde', m => m.parabol.y10, m => yuzde(m.parabol.y10)], ['SMA20 uzaklığı', m => m.parabol.uzama, m => yuzde(m.parabol.uzama)],
+      ['Zayıflama', m => m.parabol.zayif || '', m => m.parabol.zayif ? `<span class="uyari">${m.parabol.zayif}</span>` : 'henüz yok']]},
+  sektor: {ad:'Sektörler'}, pozisyonlar: {ad:'Pozisyonlarım'}, rehber: {ad:'İşlem kuralları'},
+};
+
+function hesapla() { sonuc = tara(ham.hisseler, ayar, $('suphe').checked); ciz(); }
+
+function ciz() {
+  $('sekmeler').innerHTML = Object.entries(SEKMELER).map(([k, s]) =>
+    `<button data-s="${k}" class="${k === sekme ? 'secili' : ''}">${s.ad}${s.sec ? ` (${sonuc.liste.filter(s.sec).length})` : ''}</button>`).join('');
+  const s = SEKMELER[sekme];
+  $('aciklama').textContent = s.not || '';
+  if (sekme === 'sektor') return sektorCiz();
+  if (sekme === 'pozisyonlar') return pozCiz();
+  if (sekme === 'rehber') return rehberCiz();
+  const sutun = [...ortak, ...s.sutun, ...son];
+  let satir = sonuc.liste.filter(s.sec);
+  if (siralama) {
+    const f = sutun[siralama.i][1];
+    satir.sort((a, b) => { const x = f(a), y = f(b); return siralama.yon * (typeof x === 'string' ? x.localeCompare(y, 'tr') : x - y); });
+  } else satir.sort((a, b) => s.sira(a) - s.sira(b));
+  $('liste').innerHTML = satir.length ? `<div class="tablo"><table><thead><tr>${sutun.map((c, i) => `<th data-i="${i}">${c[0]}</th>`).join('')}</tr></thead>
+    <tbody>${satir.map(m => `<tr data-k="${kacis(m.k)}" class="${m.k === secili ? 'acik' : ''}">${sutun.map(c => `<td>${c[2](m)}</td>`).join('')}</tr>`).join('')}</tbody></table></div>
+    <p><button id="tv">Bu listeyi TradingView için indir</button></p>` : '<div class="kart">Bu kurallara uyan hisse yok. Zayıf piyasada bu normaldir; ayarlardan eşikleri gevşetebilirsiniz.</div>';
+  if ($('tv')) $('tv').onclick = () => {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(new Blob([satir.map(m => 'BIST:' + m.k).join(',')], {type: 'text/plain'}));
+    a.download = `bist-${sekme}.txt`; a.click();
+  };
+}
+
+function sektorCiz() {
+  $('aciklama').textContent = 'Sektörlerin 1 aylık medyan getirisi. Güçlü sektördeki lider hisseleri önceleyin.';
+  $('liste').innerHTML = `<div class="tablo"><table><thead><tr><th>Sektör</th><th>Hisse sayısı</th><th>1 ay (medyan)</th></tr></thead><tbody>${
+    sonuc.sektorler.map(s => `<tr><td>${kacis(s.ad)}</td><td>${s.adet}</td><td>${yuzde(s.medyan)}</td></tr>`).join('')}</tbody></table></div>`;
+}
+
+function pozOneri(p) {
+  const m = sonuc.tum.find(x => x.k === p.k);
+  if (!m) return {m, metin: '<span class="uyari">Kod veride yok</span>'};
+  const gun = m.b.filter(x => x[0] > p.tarih).length;
+  const iz = sma(m.b, p.ma);
+  if (m.fiyat <= p.stop) return {m, gun, iz, metin: '<span class="eksi">Stop seviyesinde/altında: çık</span>'};
+  if (p.satildi && m.fiyat < iz) return {m, gun, iz, metin: `<span class="eksi">SMA${p.ma} altında: gün kapanışı da altındaysa kalanı kapat</span>`};
+  if (!p.satildi && gun >= 3 && m.fiyat > p.giris) return {m, gun, iz, metin: '<span class="uyari">1/3–1/2 sat, stopu maliyete çek</span>'};
+  return {m, gun, iz, metin: '<span class="art">Tut</span>'};
+}
+
+function pozCiz() {
+  $('aciklama').textContent = 'Kayıtlar yalnızca bu tarayıcıda saklanır. Fiyatlar son taramaya aittir.';
+  const p = sakla.oku('poz', []);
+  $('liste').innerHTML = `<form id="ekle" class="kart"><div class="ayar">
+    <label>Hisse kodu<input name="k" required></label><label>Giriş tarihi<input name="tarih" type="date" required></label>
+    <label>Giriş fiyatı<input name="giris" type="number" step="any" required></label><label>Stop<input name="stop" type="number" step="any" required></label>
+    <label>Adet<input name="adet" type="number" required></label><label>Takip ortalaması (10 / 20)<input name="ma" type="number" value="10" min="10" max="20" step="10"></label>
+    </div><p><button>Pozisyon ekle</button></p></form>
+    <div class="tablo"><table><thead><tr><th>Hisse</th><th>Giriş</th><th>Son</th><th>R</th><th>Gün</th><th>Stop</th><th>İzleyen SMA</th><th>Öneri</th><th></th></tr></thead><tbody>${
+    p.map((x, i) => { const o = pozOneri(x); return `<tr><td><b>${kacis(x.k)}</b></td><td>${sayi(x.giris)}</td><td>${sayi(o.m?.fiyat)}</td>
+      <td>${o.m ? sayi((o.m.fiyat - x.giris) / (x.giris - x.ilkStop), 2) + 'R' : '–'}</td><td>${o.gun ?? '–'}</td><td>${sayi(x.stop)}</td><td>${sayi(o.iz)}</td><td>${o.metin}</td>
+      <td>${x.satildi ? '' : `<button data-kismi="${i}">Kısmi sattım</button>`} <button data-sil="${i}">Sil</button></td></tr>`; }).join('')}</tbody></table></div>`;
+  $('ekle').onsubmit = e => {
+    e.preventDefault();
+    const f = Object.fromEntries(new FormData(e.target));
+    if (!(+f.stop < +f.giris)) return alert('Stop, giriş fiyatının altında olmalı.');
+    p.push({k: f.k.trim().toUpperCase(), tarih: f.tarih, giris: +f.giris, stop: +f.stop, ilkStop: +f.stop, adet: +f.adet, ma: +f.ma === 20 ? 20 : 10});
+    sakla.yaz('poz', p); pozCiz();
+  };
+  $('liste').querySelectorAll('[data-sil]').forEach(d => d.onclick = () => { p.splice(+d.dataset.sil, 1); sakla.yaz('poz', p); pozCiz(); });
+  $('liste').querySelectorAll('[data-kismi]').forEach(d => d.onclick = () => { const x = p[+d.dataset.kismi]; x.satildi = true; x.stop = x.giris; sakla.yaz('poz', p); pozCiz(); });
+}
+
+function rehberCiz() {
+  $('liste').innerHTML = `<div class="kart"><h3>Giriş</h3><ul>
+  <li>Seanstan önce izleme listesini hazırlayın, pivot seviyesine alarm kurun.</li>
+  <li>İlk 1 veya 5 dakikalık mumun tepesi aşılınca girin (ORH).</li>
+  <li>Stop: giriş gününün o ana kadarki en düşüğü. Mesafe ADR'den büyükse pas geçin.</li></ul>
+  <h3>Risk</h3><ul><li>İşlem başına sermayenin %0,25–1'i riske edilir; pozisyon genelde portföyün %10–20'si.</li>
+  <li>Fiyat boşluğu ve taban serisi, stopun çalışmasını engelleyip zararı büyütebilir.</li></ul>
+  <h3>Kâr alma</h3><ul><li>3–5 gün sonra 1/3–1/2 satın, stopu maliyete çekin.</li>
+  <li>Kalanı 10 veya 20 günlük ortalamanın altında günlük kapanışa kadar taşıyın.</li></ul></div>`;
+}
+
+function detay(k) {
+  const m = sonuc.liste.find(x => x.k === k); if (!m) return;
+  secili = k; $('detay').hidden = false;
+  document.querySelectorAll('tr[data-k]').forEach(t => t.classList.toggle('acik', t.dataset.k === k));
+  $('baslik').textContent = `${m.k} · ${m.ad}`;
+  $('linkler').innerHTML = `<a target="_blank" rel="noopener" href="https://www.tradingview.com/chart/?symbol=BIST%3A${encodeURIComponent(k)}">TradingView'de aç</a> ·
+    <a target="_blank" rel="noopener" href="https://www.kap.org.tr/tr/">KAP</a>`;
+  $('grafik').innerHTML = '';
+  const o = m.kirilim?.giris ? m.kirilim : m.ep;
+  const giris = m.kirilim?.giris ?? m.kirilim?.pivot ?? m.ep?.giris ?? m.fiyat;
+  const stop = o?.stop ?? giris * (1 - m.adr / 100);
+  if (window.LightweightCharts) {
+    grafik = LightweightCharts.createChart($('grafik'), {autoSize: true, layout: {background: {color: '#171e28'}, textColor: '#8b98a9'},
+      grid: {vertLines: {color: '#222b38'}, horzLines: {color: '#222b38'}}});
+    const mum = grafik.addCandlestickSeries({upColor: '#2fbf71', downColor: '#ef5b5b', borderVisible: false, wickUpColor: '#2fbf71', wickDownColor: '#ef5b5b'});
+    mum.setData(m.b.map(x => ({time: x[0], open: x[1], high: x[2], low: x[3], close: x[4]})));
+    for (const [n, color] of [[10, '#4c9aff'], [20, '#e8b339'], [50, '#c678dd']])
+      grafik.addLineSeries({color, lineWidth: 1, priceLineVisible: false, lastValueVisible: false})
+        .setData(m.b.map((x, i) => ({time: x[0], value: sma(m.b, n, i + 1)})).filter(x => Number.isFinite(x.value)));
+    const hac = grafik.addHistogramSeries({priceScaleId: 'h', priceFormat: {type: 'volume'}, color: '#3a4a63'});
+    grafik.priceScale('h').applyOptions({scaleMargins: {top: 0.82, bottom: 0}});
+    hac.setData(m.b.map(x => ({time: x[0], value: x[5]})));
+    if (m.kirilim) mum.createPriceLine({price: m.kirilim.pivot, color: '#e6ebf2', title: 'Pivot'});
+    grafik.timeScale().setVisibleLogicalRange({from: m.b.length - 100, to: m.b.length + 3});
+  } else $('grafik').textContent = 'Grafik kütüphanesi yüklenemedi.';
+  $('ozet').innerHTML = `1 ay ${yuzde(m.a1)} · 3 ay ${yuzde(m.a3)} · 6 ay ${yuzde(m.a6)} · ADR ${sayi(m.adr, 1)}%` +
+    (o?.stop ? '' : ' · <span class="soluk">Stop alanı ADR kadar aşağıda örnek değerdir; giriş günü gerçek gün dibini yazın.</span>');
+  $('gir').value = giris.toFixed(2); $('stp').value = stop.toFixed(2);
+  pozHesap(m.adr);
+}
+
+function pozHesap() {
+  const m = sonuc.liste.find(x => x.k === secili); if (!m) return;
+  const giris = +$('gir').value, stop = +$('stp').value;
+  sakla.yaz('ser', +$('ser').value); sakla.yaz('rsk', +$('rsk').value);
+  const r = pozisyon(+$('ser').value, +$('rsk').value, giris, stop);
+  if (!r) return $('poz').textContent = 'Sermaye, risk ve stop (girişin altında) değerlerini kontrol edin.';
+  const uzak = (1 - stop / giris) * 100;
+  $('poz').innerHTML = `<b>${sayi(r.adet, 0)} adet</b> · pozisyon ${sayi(r.tutar, 0)} TL · stopta zarar ${sayi(r.zarar, 0)} TL (tavan: portföyün %20'si)` +
+    (uzak > m.adr + 0.01 ? ` · <span class="eksi">Stop mesafesi ${sayi(uzak, 1)}% ADR'yi aşıyor: pas geçin</span>` : '');
+}
+
+$('sekmeler').onclick = e => { const s = e.target.dataset.s; if (s) { sekme = s; siralama = null; $('detay').hidden = true; ciz(); } };
+$('liste').onclick = e => {
+  const th = e.target.closest('th[data-i]'), tr = e.target.closest('tr[data-k]');
+  if (th) { const i = +th.dataset.i; siralama = {i, yon: siralama?.i === i ? -siralama.yon : -1}; ciz(); }
+  else if (tr) { detay(tr.dataset.k); $('detay').scrollIntoView({behavior: 'smooth'}); }
+};
+for (const id of ['ser', 'rsk', 'gir', 'stp']) $(id).oninput = pozHesap;
+$('ser').value = sakla.oku('ser', 100000); $('rsk').value = sakla.oku('rsk', 0.5);
+
+function ayarCiz() {
+  $('ayarlar').innerHTML = Object.entries(AYAR_ADI).map(([k, ad]) => `<label>${ad}<input type="number" data-a="${k}" value="${ayar[k]}"></label>`).join('');
+}
+$('ayarlar').onchange = e => { const v = parseFloat(e.target.value); if (Number.isFinite(v)) { ayar[e.target.dataset.a] = v; sakla.yaz('ayar', ayar); hesapla(); } };
+$('sifirla').onclick = () => { ayar = {...VARSAYILAN}; sakla.yaz('ayar', {}); ayarCiz(); hesapla(); };
+$('suphe').onchange = hesapla;
+
+fetch('data.json', {cache: 'no-store'}).then(r => { if (!r.ok) throw Error(); return r.json(); }).then(v => {
+  ham = v; ayarCiz(); hesapla();
+  $('bilgi').textContent = `Son tarama: ${v.guncelleme} · ${v.hisseler.length} hisse (likidite filtresinden geçen: ${sonuc.liste.length}) · Veri gecikmeli olabilir · Yatırım tavsiyesi değildir`;
+  const uyari = {demo: 'DEMO VERİ: Buradaki hisseler ve fiyatlar uydurmadır.', yedek: 'Tam hisse listesi alınamadı; yalnızca semboller.txt içindeki hisseler tarandı.'}[v.kaynak];
+  if (uyari) { $('bant').textContent = uyari; $('bant').style.display = 'block'; }
+}).catch(() => $('bilgi').textContent = 'data.json okunamadı. Önce "python tarama.py" çalıştırın ve sayfayı bir web sunucusu üzerinden açın (dosyaya çift tıklayarak değil).');
+</script>
+</body>
+</html>
